@@ -2,7 +2,13 @@ const express = require('express');
 const cors = require('cors');
 const QRCode = require('qrcode');
 const pino = require('pino');
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
+const {
+  default: makeWASocket,
+  useMultiFileAuthState,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+  Browsers
+} = require('@whiskeysockets/baileys');
 
 const app = express();
 app.use(cors());
@@ -12,6 +18,7 @@ let estado = {
   qrDataUrl: null,
   conectado: false,
   numero: null,
+  ultimoError: null,
   servidoresGPU: [],
   modeloActivo: 'auto',
   historial: []
@@ -94,83 +101,94 @@ async function generarVideoUrl(prompt) {
 }
 
 async function iniciarWhatsApp() {
-  const { state, saveCreds } = await useMultiFileAuthState('./auth_info');
-  const sock = makeWASocket({
-    auth: state,
-    logger: pino({ level: 'silent' }),
-    printQRInTerminal: false
-  });
+  try {
+    const { state, saveCreds } = await useMultiFileAuthState('./auth_info');
+    const { version } = await fetchLatestBaileysVersion();
 
-  sock.ev.on('creds.update', saveCreds);
+    const sock = makeWASocket({
+      version,
+      auth: state,
+      logger: pino({ level: 'silent' }),
+      browser: Browsers.ubuntu('Chrome'),
+      printQRInTerminal: false
+    });
 
-  sock.ev.on('connection.update', async (update) => {
-    const { connection, lastDisconnect, qr } = update;
-    if (qr) {
-      estado.qrDataUrl = await QRCode.toDataURL(qr);
-      estado.conectado = false;
-    }
-    if (connection === 'open') {
-      estado.conectado = true;
-      estado.qrDataUrl = null;
-      estado.numero = sock.user?.id?.split(':')[0];
-    }
-    if (connection === 'close') {
-      const reconectar = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
-      if (reconectar) setTimeout(iniciarWhatsApp, 5000);
-    }
-  });
+    sock.ev.on('creds.update', saveCreds);
 
-  sock.ev.on('messages.upsert', async ({ messages }) => {
-    const m = messages[0];
-    if (!m.message || m.key.fromMe === false) return;
-    const jid = m.key.remoteJid;
-    const texto = (m.message.conversation || m.message.extendedTextMessage?.text || '').trim();
-    if (!texto || texto.startsWith('🤖')) return;
+    sock.ev.on('connection.update', async (update) => {
+      const { connection, lastDisconnect, qr } = update;
+      if (qr) {
+        estado.qrDataUrl = await QRCode.toDataURL(qr);
+        estado.conectado = false;
+        estado.ultimoError = null;
+      }
+      if (connection === 'open') {
+        estado.conectado = true;
+        estado.qrDataUrl = null;
+        estado.numero = sock.user?.id?.split(':')[0];
+      }
+      if (connection === 'close') {
+        estado.ultimoError = lastDisconnect?.error?.message || 'Desconectado';
+        const reconectar = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+        if (reconectar) setTimeout(iniciarWhatsApp, 5000);
+      }
+    });
 
-    if (texto.startsWith('/servidor ')) {
-      const nuevaUrl = texto.replace('/servidor ', '').trim().replace(/\/$/, '');
-      estado.servidoresGPU.unshift(nuevaUrl);
-      await sock.sendMessage(jid, { text: `🤖 ✅ Servidor conectado como prioridad 1:\n${nuevaUrl}` });
-      return;
-    }
+    sock.ev.on('messages.upsert', async ({ messages }) => {
+      const m = messages[0];
+      if (!m.message || m.key.fromMe === false) return;
+      const jid = m.key.remoteJid;
+      const texto = (m.message.conversation || m.message.extendedTextMessage?.text || '').trim();
+      if (!texto || texto.startsWith('🤖')) return;
 
-    if (texto.startsWith('/modelo ')) {
-      estado.modeloActivo = texto.replace('/modelo ', '').trim();
-      await sock.sendMessage(jid, { text: `🤖 ✅ Modelo activo: *${estado.modeloActivo}*` });
-      return;
-    }
+      if (texto.startsWith('/servidor ')) {
+        const nuevaUrl = texto.replace('/servidor ', '').trim().replace(/\/$/, '');
+        estado.servidoresGPU.unshift(nuevaUrl);
+        await sock.sendMessage(jid, { text: `🤖 ✅ Servidor conectado como prioridad 1:\n${nuevaUrl}` });
+        return;
+      }
 
-    if (texto === '/estado') {
-      await sock.sendMessage(jid, { text: `🤖 *Estado*\n• Modelo: ${estado.modeloActivo}\n• Servidores privados: ${estado.servidoresGPU.length}` });
-      return;
-    }
+      if (texto.startsWith('/modelo ')) {
+        estado.modeloActivo = texto.replace('/modelo ', '').trim();
+        await sock.sendMessage(jid, { text: `🤖 ✅ Modelo activo: *${estado.modeloActivo}*` });
+        return;
+      }
 
-    if (texto.startsWith('/imagen ')) {
-      const prompt = texto.replace('/imagen ', '').trim();
-      await sock.sendMessage(jid, { text: '🤖 🎨 Creando imagen...' });
-      const imgUrl = await generarImagenUrl(prompt);
-      await sock.sendMessage(jid, { image: { url: imgUrl }, caption: `🤖 🖼️ ${prompt}` });
-      return;
-    }
+      if (texto === '/estado') {
+        await sock.sendMessage(jid, { text: `🤖 *Estado*\n• Modelo: ${estado.modeloActivo}\n• Servidores privados: ${estado.servidoresGPU.length}` });
+        return;
+      }
 
-    if (texto.startsWith('/video ')) {
-      const prompt = texto.replace('/video ', '').trim();
-      await sock.sendMessage(jid, { text: '🤖 🎬 Creando video (tarda ~1 min)...' });
-      const vidUrl = await generarVideoUrl(prompt);
-      await sock.sendMessage(jid, { video: { url: vidUrl }, caption: `🤖 🎥 ${prompt}` });
-      return;
-    }
+      if (texto.startsWith('/imagen ')) {
+        const prompt = texto.replace('/imagen ', '').trim();
+        await sock.sendMessage(jid, { text: '🤖 🎨 Creando imagen...' });
+        const imgUrl = await generarImagenUrl(prompt);
+        await sock.sendMessage(jid, { image: { url: imgUrl }, caption: `🤖 🖼️ ${prompt}` });
+        return;
+      }
 
-    estado.historial.push({ role: 'user', content: texto });
-    if (estado.historial.length > 12) estado.historial.shift();
+      if (texto.startsWith('/video ')) {
+        const prompt = texto.replace('/video ', '').trim();
+        await sock.sendMessage(jid, { text: '🤖 🎬 Creando video (tarda ~1 min)...' });
+        const vidUrl = await generarVideoUrl(prompt);
+        await sock.sendMessage(jid, { video: { url: vidUrl }, caption: `🤖 🎥 ${prompt}` });
+        return;
+      }
 
-    const resp = await generarTexto([
-      { role: 'system', content: 'Eres un agente IA personal experto en cine de acción, guiones y programación. Responde en español.' },
-      ...estado.historial
-    ]);
-    estado.historial.push({ role: 'assistant', content: resp.texto });
-    await sock.sendMessage(jid, { text: `🤖 _[${resp.origen}]_\n${resp.texto}` });
-  });
+      estado.historial.push({ role: 'user', content: texto });
+      if (estado.historial.length > 12) estado.historial.shift();
+
+      const resp = await generarTexto([
+        { role: 'system', content: 'Eres un agente IA personal experto en cine de acción, guiones y programación. Responde en español.' },
+        ...estado.historial
+      ]);
+      estado.historial.push({ role: 'assistant', content: resp.texto });
+      await sock.sendMessage(jid, { text: `🤖 _[${resp.origen}]_\n${resp.texto}` });
+    });
+  } catch (err) {
+    estado.ultimoError = err.message;
+    setTimeout(iniciarWhatsApp, 5000);
+  }
 }
 
 app.get('/', (req, res) => {
@@ -179,7 +197,7 @@ app.get('/', (req, res) => {
   } else if (estado.qrDataUrl) {
     res.send(`<h2>📱 Escanea este QR con tu WhatsApp</h2><img src="${estado.qrDataUrl}" style="width:280px;"/>`);
   } else {
-    res.send('<h2>⏳ Generando QR... recarga esta página en 5 segundos.</h2>');
+    res.send(`<h2>⏳ Generando QR... recarga en 5 segundos.</h2><p style="color:gray;">Estado: ${estado.ultimoError || 'Conectando con WhatsApp Web...'}</p>`);
   }
 });
 
