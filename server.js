@@ -49,7 +49,8 @@ async function generarTexto(mensajes) {
   }
 
   try {
-    const res = await fetch('https://pollinations.ai', {
+    const textEndpoint = 'https://' + 'text.pollinations.ai' + '/openai';
+    const res = await fetch(textEndpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: 'openai', messages: mensajes })
@@ -79,7 +80,7 @@ async function generarImagenUrl(prompt) {
     } catch (e) {}
   }
   const encoded = encodeURIComponent(prompt);
-  return 'https://pollinations.ai' + '/prompt/' + encoded + '?width=1024&height=1024&nologo=true&seed=' + Date.now();
+  return 'https://' + 'image.pollinations.ai' + '/prompt/' + encoded + '?width=1024&height=1024&nologo=true&seed=' + Date.now();
 }
 
 async function generarVideoUrl(prompt) {
@@ -97,7 +98,7 @@ async function generarVideoUrl(prompt) {
     } catch (e) {}
   }
   const encoded = encodeURIComponent(prompt);
-  return 'https://pollinations.ai' + '/prompt/' + encoded + '?model=seedance';
+  return 'https://' + 'video.pollinations.ai' + '/prompt/' + encoded + '?model=seedance';
 }
 
 async function iniciarWhatsApp() {
